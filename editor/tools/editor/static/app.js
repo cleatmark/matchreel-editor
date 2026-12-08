@@ -449,6 +449,13 @@ async function deleteManualRow(idx, e) {
 // Open Zoom Replay Editor in single dedicated window/tab
 function onZoomChipClick(e, url) {
   if (e) e.preventDefault();
+  if (el.mainVideo && !el.mainVideo.paused) {
+    el.mainVideo.pause();
+    updatePlayPauseButton();
+  }
+  if (state.actionLoop && state.actionLoop.active) {
+    stopActionLoop();
+  }
   const win = window.open(url, 'xbotgo_zoom');
   if (win) {
     win.focus();
@@ -456,6 +463,29 @@ function onZoomChipClick(e, url) {
     window.location.href = url;
   }
 }
+
+// Refresh zoom badges without reloading table data or overwriting unsaved edits
+async function refreshZoomBadges(gameId) {
+  const gId = gameId || state.currentGameId;
+  if (!gId) return;
+  try {
+    const res = await fetch(`/api/zoom/${gId}`);
+    if (res.ok) {
+      const zData = await res.json();
+      if (zData && zData.replays) {
+        state.zoomReplaysMap = {};
+        zData.replays.forEach(r => {
+          state.zoomReplaysMap[String(r.clip)] = r;
+          state.zoomReplaysMap[r.token] = r;
+        });
+        renderTable();
+      }
+    }
+  } catch (err) {
+    console.warn('refreshZoomBadges error:', err);
+  }
+}
+window.refreshZoomBadges = refreshZoomBadges;
 
 // Push undo state before mutation
 function recordHistory(rowIndex = state.selectedRowIndex) {
@@ -685,6 +715,11 @@ function refreshDirtyStatus() {
 
 // Load Selected Game
 async function loadGame(gameId) {
+  if (state.isDirty && gameId === state.currentGameId) {
+    console.warn('loadGame called while dirty, refreshing zoom badges only');
+    refreshZoomBadges(gameId);
+    return;
+  }
   try {
     state.currentGameId = gameId;
     el.gameSelect.value = gameId;
@@ -1098,6 +1133,12 @@ function startInlineEdit(btn, rowIndex, field) {
         if (parsed !== null) {
           recordHistory();
           state.rows[rowIndex][field] = formatTime(parsed);
+          if (field === 'action_end') {
+            const eventSec = parseTime(state.rows[rowIndex].event);
+            if (eventSec !== null && parsed < eventSec) {
+              state.rows[rowIndex].event = state.rows[rowIndex].action_end;
+            }
+          }
           setDirty(true);
         }
       }
@@ -1368,6 +1409,12 @@ function startInspectorTimeEdit(field) {
         row[field] = formatTime(parsed);
         if (field === 'video_time') {
           row['video_sec'] = parsed;
+        }
+        if (field === 'action_end') {
+          const eventSec = parseTime(row.event);
+          if (eventSec !== null && parsed < eventSec) {
+            row.event = row.action_end;
+          }
         }
         setDirty(true);
         seekVideo(parsed);
@@ -1800,6 +1847,10 @@ function setupDraggableTimeline() {
       seekVideo(sec);
     } else if (activeDrag === 'action_end') {
       row.action_end = formatTime(sec);
+      const eventSec = parseTime(row.event);
+      if (eventSec !== null && sec < eventSec) {
+        row.event = row.action_end;
+      }
       seekVideo(sec);
     }
 
@@ -1868,6 +1919,12 @@ function setTimeFromPlayhead(field) {
   if (field === 'video_time') {
     row.video_sec = currentSec;
   }
+  if (field === 'action_end') {
+    const eventSec = parseTime(row.event);
+    if (eventSec !== null && currentSec < eventSec) {
+      row.event = row.action_end;
+    }
+  }
   setDirty(true);
 
   renderTable();
@@ -1878,7 +1935,7 @@ function setTimeFromPlayhead(field) {
   showToast(`Set ${labelMap[field] || field} to ${newVal} from playhead (Row ${state.selectedRowIndex + 1})`, 'info', 2500);
 }
 
-// Nudge time (+/- 1s)
+// Nudge time (+/- 0.5s or deltaSec)
 function nudgeTime(field, deltaSec) {
   const row = state.rows[state.selectedRowIndex];
   if (!row) return;
@@ -1887,11 +1944,17 @@ function nudgeTime(field, deltaSec) {
   const curr = parseTime(row[field]);
   if (curr === null) return;
 
-  const updated = Math.max(0, curr + deltaSec);
+  const updated = Math.max(0, Math.round((curr + deltaSec) * 2) / 2);
   recordHistory();
   row[field] = formatTime(updated);
   if (field === 'video_time') {
     row.video_sec = updated;
+  }
+  if (field === 'action_end') {
+    const eventSec = parseTime(row.event);
+    if (eventSec !== null && updated < eventSec) {
+      row.event = row.action_end;
+    }
   }
   setDirty(true);
 
@@ -2793,18 +2856,9 @@ window.pullFromGoogleSheet = pullFromGoogleSheet;
 
 // --- Quick Unlock 4K Production (P7) ---
 function quickUnlockProduction() {
-  const inp = document.getElementById('inpProductionConfirm');
-  if (inp) {
-    inp.value = 'START';
-    onProductionConfirmInput();
-  }
-  const hint = document.getElementById('productionConfirmHint');
-  if (hint) {
-    hint.textContent = '✅ Quick Unlocked! Click Start 4K Production below (or press Enter)';
-    hint.style.color = '#10B981';
-  }
   const btn = document.getElementById('btnStartProduction');
-  if (btn && !btn.disabled) {
+  if (btn && state.productionPreflightPassed) {
+    btn.disabled = false;
     btn.focus();
   }
 }
@@ -4533,6 +4587,24 @@ async function openFinalProductionModal() {
   if (lastNote) lastNote.style.display = 'none';
   if (logTail) logTail.textContent = '';
 
+  const chkReelsOnly = document.getElementById('chkReelsOnlyProduction');
+  if (chkReelsOnly) {
+    chkReelsOnly.checked = false;
+    toggleReelsOnlyMode(false);
+  }
+  const dryRunDetails = document.getElementById('productionDryRunDetails');
+  if (dryRunDetails) dryRunDetails.open = false;
+
+  const pfBadge = document.getElementById('preflightGlobalBadge');
+  const pfSummary = document.getElementById('preflightSummaryStatus');
+  if (pfBadge) {
+    pfBadge.textContent = 'CHECKING';
+    pfBadge.style.background = '#E2E8F0';
+    pfBadge.style.color = '#475569';
+    pfBadge.style.border = '';
+  }
+  if (pfSummary) pfSummary.textContent = '— Checking readiness...';
+
   await refreshProductionPreflight();
 }
 
@@ -4618,6 +4690,42 @@ async function refreshProductionPreflight() {
       });
     }
 
+    const preflightDetails = document.getElementById('productionPreflightDetails');
+    const globalBadge = document.getElementById('preflightGlobalBadge');
+    const summaryStatus = document.getElementById('preflightSummaryStatus');
+    const checksMap = data.checks || {};
+    const failedChecks = Object.values(checksMap).filter(c => !c.ok);
+    const allPassed = Boolean(data.all_passed);
+
+    if (globalBadge) {
+      if (allPassed) {
+        globalBadge.textContent = '✅ PASSED';
+        globalBadge.style.background = 'rgba(16, 185, 129, 0.15)';
+        globalBadge.style.color = '#059669';
+        globalBadge.style.border = '1px solid rgba(16, 185, 129, 0.3)';
+      } else {
+        const failCount = failedChecks.length;
+        globalBadge.textContent = `⚠️ ${failCount} REQUIRED`;
+        globalBadge.style.background = 'rgba(239, 68, 68, 0.15)';
+        globalBadge.style.color = '#DC2626';
+        globalBadge.style.border = '1px solid rgba(239, 68, 68, 0.3)';
+      }
+    }
+
+    if (summaryStatus) {
+      if (allPassed) {
+        summaryStatus.textContent = '— All checks passed (ready to produce)';
+      } else {
+        const failLabels = failedChecks.map(c => c.label).join(', ');
+        summaryStatus.textContent = `— Attention required: ${failLabels}`;
+      }
+    }
+
+    if (preflightDetails) {
+      // If all green, collapse it; if failed, expand it to show what
+      preflightDetails.open = !allPassed;
+    }
+
     if (estBox && data.estimates) {
       estBox.innerHTML = `⏱️ <strong>Estimated Run Time:</strong> ${escapeSafe(data.estimates.est_label)} (${data.estimates.clip_count} clips, ${data.estimates.zoom_count} replays)`;
     }
@@ -4664,9 +4772,8 @@ async function refreshProductionPreflight() {
     }
 
     state.productionPreflightPassed = Boolean(data.all_passed);
-    const isStartTyped = Boolean(inpConfirm && !inpConfirm.readOnly && inpConfirm.value.trim().toUpperCase() === 'START');
     if (btnStart) {
-      btnStart.disabled = !(state.productionPreflightPassed && isStartTyped);
+      btnStart.disabled = !state.productionPreflightPassed;
     }
 
     // Check status of production task or log
@@ -4676,36 +4783,33 @@ async function refreshProductionPreflight() {
     if (listEl) {
       listEl.innerHTML = `<div style="color: #F87171; font-size: 13px;">Failed to load preflight checks: ${escapeSafe(err.message)}</div>`;
     }
+    const preflightDetails = document.getElementById('productionPreflightDetails');
+    const globalBadge = document.getElementById('preflightGlobalBadge');
+    const summaryStatus = document.getElementById('preflightSummaryStatus');
+    if (preflightDetails) preflightDetails.open = true;
+    if (globalBadge) {
+      globalBadge.textContent = '❌ ERROR';
+      globalBadge.style.background = 'rgba(239, 68, 68, 0.15)';
+      globalBadge.style.color = '#DC2626';
+      globalBadge.style.border = '1px solid rgba(239, 68, 68, 0.3)';
+    }
+    if (summaryStatus) summaryStatus.textContent = '— Failed to load checks';
   }
 }
 
 function onProductionConfirmInput() {
-  const inpConfirm = document.getElementById('inpProductionConfirm');
   const btnStart = document.getElementById('btnStartProduction');
-  const hint = document.getElementById('productionConfirmHint');
-  const isStartTyped = Boolean(inpConfirm && !inpConfirm.readOnly && inpConfirm.value.trim().toUpperCase() === 'START');
   if (btnStart) {
-    btnStart.disabled = !(state.productionPreflightPassed && isStartTyped);
-  }
-  if (hint) {
-    if (isStartTyped && state.productionPreflightPassed) {
-      hint.textContent = '✅ Confirmed! Click Start 4K Production below (or press Enter)';
-      hint.style.color = '#15803D';
-      hint.style.fontWeight = '600';
-    } else {
-      hint.textContent = 'Required confirmation for multi-hour 4K run';
-      hint.style.color = '#475569';
-      hint.style.fontWeight = 'normal';
-    }
+    btnStart.disabled = !state.productionPreflightPassed;
   }
 }
 window.onProductionConfirmInput = onProductionConfirmInput;
 
 function resetProductionConfirm() {
-  // Typed START is single-use: clear it and re-lock the Start button.
-  const inp = document.getElementById('inpProductionConfirm');
-  if (inp) { inp.value = ''; inp.readOnly = false; }
-  onProductionConfirmInput();
+  const btnStart = document.getElementById('btnStartProduction');
+  if (btnStart) {
+    btnStart.disabled = !state.productionPreflightPassed;
+  }
 }
 
 // While a run is going the typed START stays visible (read-only) so the dialog shows "this was started";
@@ -4788,6 +4892,8 @@ async function dryRunProductionBat() {
       logTail.textContent = data.output || 'No output from dry run';
       logTail.scrollTop = 0;
     }
+    const dryRunDetails = document.getElementById('productionDryRunDetails');
+    if (dryRunDetails) dryRunDetails.open = true;
     showToast('Dry run generated: inspected planned steps below.', 'info');
   } catch (err) {
     showToast(`Dry run error: ${err.message}`, 'error');
@@ -4810,6 +4916,10 @@ async function checkProductionStatus() {
     if (!res.ok) return;
     const data = await res.json();
     syncProductionConfirmLock(data.status === 'running');
+    if (productionPollInterval && data.status !== 'running') {
+      clearInterval(productionPollInterval);
+      productionPollInterval = null;
+    }
 
     if (data.status === 'running') {
       if (btnCancel) btnCancel.style.display = 'inline-block';
@@ -4849,8 +4959,14 @@ async function checkProductionStatus() {
         liveStatus.style.color = (data.status === 'completed') ? '#72E098' : (data.status === 'failed' ? '#F87171' : (data.status === 'cancelled' ? '#F59E0B' : '#60A5FA'));
       }
       if (logTail) {
-        logTail.textContent = (data.lines || []).slice(-15).join('\n');
-        logTail.scrollTop = logTail.scrollHeight;
+        const text = (data.lines || []).slice(-15).join('\n');
+        if (logTail.textContent !== text) {
+          const isAtBottom = logTail.scrollHeight - logTail.clientHeight <= logTail.scrollTop + 30;
+          logTail.textContent = text;
+          if (isAtBottom) {
+            logTail.scrollTop = logTail.scrollHeight;
+          }
+        }
       }
     } else {
       if (statusWrap) statusWrap.style.display = 'none';
@@ -4886,6 +5002,11 @@ window.cancelFinalProduction = cancelFinalProduction;
 
 async function startFinalProduction() {
   if (!state.currentGameId) return;
+
+  const chkReelsOnly = document.getElementById('chkReelsOnlyProduction');
+  if (chkReelsOnly && chkReelsOnly.checked) {
+    return rebuildReelsDirect();
+  }
 
   const btnStart = document.getElementById('btnStartProduction');
   if (btnStart) btnStart.disabled = true;
@@ -4924,6 +5045,17 @@ function viewProductionLog() {
   if (!state.currentGameId) return;
   openLogModal(`🚀 4K Final Production Log (${state.currentGameId})`);
   if (el.logModalCloseBtn) el.logModalCloseBtn.disabled = false;
+  const modalPre = document.getElementById('logModalPre');
+  if (modalPre) {
+    modalPre.dataset.userScrolled = 'false';
+    if (!modalPre._scrollListenerAttached) {
+      modalPre._scrollListenerAttached = true;
+      modalPre.addEventListener('scroll', () => {
+        const atBottom = modalPre.scrollHeight - modalPre.clientHeight <= modalPre.scrollTop + 40;
+        modalPre.dataset.userScrolled = (!atBottom).toString();
+      });
+    }
+  }
 
   async function pollStatus() {
     if (!el.logModal || el.logModal.style.display === 'none') {
@@ -4944,9 +5076,8 @@ function viewProductionLog() {
         if (pre.textContent !== text) {
           const isAtBottom = pre.scrollHeight - pre.clientHeight <= pre.scrollTop + 60;
           pre.textContent = text;
-          if (isAtBottom || !pre.dataset.userScrolled) {
+          if (isAtBottom && pre.dataset.userScrolled !== 'true') {
             pre.scrollTop = pre.scrollHeight;
-            pre.dataset.userScrolled = 'true';
           }
         }
       }
@@ -5037,6 +5168,69 @@ async function rebuildStaleProduction() {
     }
   }
 }
+
+async function rebuildReelsDirect() {
+  if (!state.currentGameId) return;
+  const btn = document.getElementById('btnRebuildReelsDirect');
+  const btnStart = document.getElementById('btnStartProduction');
+  const origText = btn ? btn.textContent : '🎬 Rebuild Reels';
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '⏳ Starting...';
+  }
+  if (btnStart) btnStart.disabled = true;
+
+  try {
+    const playersArg = (state.featuredPlayers || defaultFeatured()).join(',');
+    const res = await fetch(`/api/game/${state.currentGameId}/production/rebuild-reels`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ player: playersArg })
+    });
+
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      showToast(`Rebuild failed: ${err.message || res.statusText}`, 'error');
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = origText;
+      }
+      if (btnStart) btnStart.disabled = false;
+      return;
+    }
+
+    const data = await res.json();
+    closeFinalProductionModal();
+    showToast('Rebuilding 4K highlight reels in background...', 'info', 5000);
+
+    // Open docked streaming log modal
+    openLogModal(data.task_id, `Rebuild Highlight Reels (${state.currentGameId})`);
+  } catch (e) {
+    console.error('Failed to trigger reels rebuild:', e);
+    showToast(`Failed to trigger reels rebuild: ${e.message}`, 'error');
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = origText;
+    }
+    if (btnStart) btnStart.disabled = false;
+  }
+}
+window.rebuildReelsDirect = rebuildReelsDirect;
+
+function toggleReelsOnlyMode(isReelsOnly) {
+  const btnStart = document.getElementById('btnStartProduction');
+  if (!btnStart) return;
+  if (isReelsOnly) {
+    btnStart.textContent = '🎬 Rebuild Reels Only';
+    btnStart.style.background = '#16A34A';
+    btnStart.style.borderColor = '#15803D';
+  } else {
+    btnStart.textContent = '▶ Start 4K Production';
+    btnStart.style.background = '';
+    btnStart.style.borderColor = '';
+  }
+}
+window.toggleReelsOnlyMode = toggleReelsOnlyMode;
 
 window.openFinalProductionModal = openFinalProductionModal;
 window.closeFinalProductionModal = closeFinalProductionModal;

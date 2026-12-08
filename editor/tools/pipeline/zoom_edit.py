@@ -36,7 +36,7 @@ def parse_crop(a):
 
 
 
-def finalize(g, st, tok, height, log=print):
+def finalize(g, st, tok, height, log=print, force=False):
     r = st["replays"][tok]
     master, final = names(g, r, tok, height)
     if not os.path.exists(master) or r.get("master_key") != sig(r, height):
@@ -46,7 +46,7 @@ def finalize(g, st, tok, height, log=print):
     if out_len < 1.0:
         sys.exit(f"clip {r['n']}: trims leave {out_len:.1f}s - too short (master is {m:.1f}s)")
     fkey = f"{r['master_key']}|{r['cut_start']}|{r['cut_end']}" + (f"|hold{r['hold_end']}" if r.get("hold_end") else "")
-    if os.path.exists(final) and r.get("final_key") == fkey:
+    if not force and os.path.exists(final) and r.get("final_key") == fkey:
         return True
     if r["cut_start"] == 0 and r["cut_end"] == 0:
         shutil.copy(master, final)
@@ -81,6 +81,8 @@ def render_master(g, st, tok, height, log=print, force=False):
     if r.get("pan"):
         pk = r["pan"] if isinstance(r["pan"][0], list) else [r["pan"]]
         base += ["--pan=" + ";".join(",".join(str(v) for v in k) for k in pk)]   # "--pan=" form: negative x must not look like a flag
+    if r.get("no_stab") or (r.get("pan") and not r.get("pitch_anchor")):
+        base += ["--no-stab"]
     if force or not os.path.exists(os.path.join(work, "H.json")):
         sh(base + ["--step", "h"])
     for k in (1, 2):
@@ -272,11 +274,12 @@ def cmd_apply(g, a):
         print(f"clip {r['n']} {tok}: spec unchanged (no-op)")
 
     if getattr(a, "render", False):
+        force = getattr(a, "force", False)
         master, _ = names(g, r, tok, a.height)
-        if not os.path.exists(master) or r.get("master_key") != sig(r, a.height) or getattr(a, "force", False):
+        if not os.path.exists(master) or r.get("master_key") != sig(r, a.height) or force:
             print("  rendering master...")
-            render_master(g, st, tok, a.height)
-        finalize(g, st, tok, a.height)
+            render_master(g, st, tok, a.height, force=force)
+        finalize(g, st, tok, a.height, force=force)
 
 
 if __name__ == "__main__":

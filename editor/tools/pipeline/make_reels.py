@@ -75,10 +75,13 @@ def stage_player_intro(g, no=None, only=True):
 
 def stage_cards(g):
     i = info(g)
-    run([PY, os.path.join(PIPE, "title_cards.py"), "--out", os.path.join(g.out, "clips", "cards"), "--league", resolve_logo(i["league_logo"]),
+    cmd = [PY, os.path.join(PIPE, "title_cards.py"), "--out", os.path.join(g.out, "clips", "cards"), "--league", resolve_logo(i["league_logo"]),
          "--home", i["home"], "--home-logo", resolve_logo(i["home_logo"]), "--away", i["opponent"], "--away-logo", resolve_logo(i["away_logo"]),
-         "--score", i["score"], "--halftime-score", i["halftime_score"], "--date", i["date"], "--fullgame",
-         "--player-line", player_line(g), "--player-tag", "p11"])
+         "--score", i["score"], "--date", i["date"], "--fullgame",
+         "--player-line", player_line(g), "--player-tag", "p11"]
+    if i.get("halftime_score"):
+        cmd.extend(["--halftime-score", str(i["halftime_score"])])
+    run(cmd)
 
 
 def stage_clips(g):
@@ -120,7 +123,8 @@ def build_list(g, player=None, halftime=True, extras=None):
         ip = os.path.join(cards, f"000_intro_p{player}.mp4")
         if not os.path.exists(ip): stage_player_intro(g, player)
         if os.path.exists(ip): intro = ip
-    seq = [intro]; cheers = []; ht_done = not halftime; pieces = 0
+    ht_card = os.path.join(cards, "500_halftime.mp4")
+    seq = [intro]; cheers = []; ht_done = (not halftime) or (not os.path.exists(ht_card)); pieces = 0
     ours = ours_goals(g)
     for j in g.jobs():
         if not player and row_skip(j["row"]):
@@ -128,7 +132,9 @@ def build_list(g, player=None, halftime=True, extras=None):
         if player and str(player) not in j.get("players", [j.get("player", "")]):
             continue          # "11,1": every listed number gets the clip in their reel
         if not ht_done and (j["row"].get("half") or "").strip() == "2":
-            seq.append(os.path.join(cards, "500_halftime.mp4")); ht_done = True
+            if os.path.exists(ht_card):
+                seq.append(ht_card)
+            ht_done = True
         c = os.path.join(cdir, j["clip"])
         if not os.path.exists(c):
             sys.exit(f"missing 4K clip {c} - run --stage clips")
@@ -184,7 +190,7 @@ def pick_tracks(g, n=2):
     return pick
 
 
-def stage_reel(g, name, player=None, seed=7, track=None):
+def stage_reel(g, name, player=None, seed=7, track=None, clean=False):
     extras = load_extras(g) if player is None else None
     seq, cheers, n = build_list(g, player, halftime=player is None, extras=extras)
     if player and n == 0:
@@ -193,6 +199,7 @@ def stage_reel(g, name, player=None, seed=7, track=None):
     print(f"[reels] Building {os.path.basename(dst)} from {len(seq)} pieces ({n} clips{', player #' + str(player) if player else ', team highlights'})...", flush=True)
     run([PY, os.path.join(PIPE, "reel_build.py"), "--clips", ",".join(seq), "--out", dst, "--music-dir", MUSIC_DIR, "--seed", str(seed)] + (["--track", track] if track else []) + [
          "--preset", "veryfast", "--crf", "23", "--cheer-clips", ",".join(cheers)]
+        + (["--clean"] if clean else [])
         + (["--extras", os.path.join(g.out, "extras.json"), "--extras-root", g.out] if extras else []))
     exp = probe_total(seq); got = probe_dur(dst)
     print(f"{'OK ' if got and abs(got - exp) < 1.0 else 'BAD'} {os.path.basename(dst)}: {n} clips, expected {exp:.1f}s probed {got and round(got, 1)}s, cheers {len(cheers)}")
@@ -216,6 +223,7 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", required=True); ap.add_argument("--stage", default="all", choices=["cards", "clips", "replays", "reels", "all"])
     ap.add_argument("--player", default=get_default_featured_player()); ap.add_argument("--seed", type=int, default=None, help="fixed music seed; default: random tracks")
+    ap.add_argument("--clean", action="store_true", help="clean reel cache work directory before building reels")
     a = ap.parse_args(); g = Game(a.out)
     st = a.stage
     cards_ok = os.path.exists(os.path.join(g.out, "clips", "cards", "999_outro.mp4"))
@@ -229,12 +237,12 @@ if __name__ == "__main__":
         print("[reels] Assembling highlight reels...", flush=True)
         t1, t2 = (None, None) if a.seed is not None else pick_tracks(g)
         if t1: print("music tracks:", t1, "|", t2)
-        stage_reel(g, "highlights_transitions", None, a.seed or 7, t1)
+        stage_reel(g, "highlights_transitions", None, a.seed or 7, t1, clean=a.clean)
         print("[reels] team highlights done", flush=True)
         players = [p.strip() for p in str(a.player).split(",") if p.strip()]
         for p_no in players:
             _, t_p = (None, None) if a.seed is not None else pick_tracks(g)
-            stage_reel(g, f"{short_name(g, p_no)}_{p_no}_highlights", p_no, a.seed or 7, t_p or t2)
+            stage_reel(g, f"{short_name(g, p_no)}_{p_no}_highlights", p_no, a.seed or 7, t_p or t2, clean=a.clean)
 
         # Output clear completion summary
         reels_built = []

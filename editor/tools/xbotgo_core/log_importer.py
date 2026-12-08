@@ -62,9 +62,10 @@ def parse_app_pauses(
             i, pos, d = p.split(":")
             pauses[int(i)].append((float(pos), float(d)))
     elif appdir and os.path.exists(appdir):
+        xlog_dir = os.path.join(appdir, "XbotLog") if os.path.isdir(os.path.join(appdir, "XbotLog")) else appdir
         day_logs = [
             os.path.join(dp, f)
-            for dp, _, fs in os.walk(os.path.join(appdir, "XbotLog"))
+            for dp, _, fs in os.walk(xlog_dir)
             for f in fs
             if f.endswith("-xbot_log.txt")
         ]

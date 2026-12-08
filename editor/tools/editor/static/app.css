@@ -1256,6 +1256,7 @@ video {
   gap: 3px;
   flex-shrink: 1;
   min-width: 0;
+  overflow: hidden;
 }
 
 .transport-divider {
@@ -1270,8 +1271,8 @@ video {
   display: flex;
   align-items: center;
   gap: 4px;
-  margin-left: auto;
-  padding-left: 8px;
+  margin-left: 6px;
+  padding-left: 6px;
   border-left: 1px solid var(--border-color);
   flex-shrink: 0;
 }
@@ -1540,7 +1541,9 @@ video {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  flex-shrink: 0;
+  flex-shrink: 1;
+  min-width: 0;
+  overflow: hidden;
   white-space: nowrap;
 }
 
@@ -1549,13 +1552,17 @@ video {
   font-size: 13px;
   font-weight: 700;
   white-space: nowrap;
-  min-width: 140px;
+  min-width: auto;
 }
 
 .inspector-label-text {
   font-size: 12px;
   color: var(--text-secondary);
   font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 120px;
 }
 
 .meta-field-inline {
@@ -1832,6 +1839,16 @@ a.sheet-sync-pill[href] .sheet-link-icon {
   background-color: #FAFAF8;
   border-top: 1px solid var(--border-color);
   flex-shrink: 0;
+}
+
+#productionDryRunDetails summary::-webkit-details-marker,
+#productionPreflightDetails summary::-webkit-details-marker {
+  display: none;
+}
+#productionDryRunDetails[open] #dryrunArrow,
+#productionPreflightDetails[open] #preflightArrow {
+  transform: rotate(90deg);
+  display: inline-block;
 }
 
 .log-status {

@@ -304,7 +304,7 @@ When you are happy with the framing, click **⚡ Render exact**.
 
 ***Figure 7:** Bottom action bar with Auto start, Save Plan, Preview Replay, Render Exact, and the reserved status slot.*
 
-The app executes the 720p render in the background using default 15-frame ORB homography temporal smoothing to eliminate camera wobble (set environment variable `XB_HSMOOTH=1` to disable smoothing for testing or baseline comparisons), and opens the docked **Streaming Log Drawer** (which auto-closes upon success). When finished, it automatically runs `verify_zoom.py` and flashes a green PASS: 1 checked, 0 flagged badge. You can click **⚡ View preview** to watch the finished mp4 looping continuously inside an in-page HTML5 preview player!
+The app executes the 720p render in the background using default 15-frame ORB homography temporal smoothing to eliminate camera wobble (set environment variable `XB_HSMOOTH=1` to disable smoothing for testing or baseline comparisons), and opens the docked **Streaming Log Drawer** (which auto-closes upon success). When finished, it automatically runs `verify_zoom.py` and flashes a green PASS: 1 checked, 0 flagged badge. You can click **View 720p Replay** (next to Render exact) to watch the finished mp4 looping continuously inside an in-page HTML5 preview player!
 
 ### ↩️ Remove & Restore Zoom (Undo Safety)
 
@@ -327,7 +327,7 @@ When all clip timings and zoom replays are verified, click **✂️ Re-cut & Rev
 
 - **1. Automated Pre-Flight & Duration Estimate** - Validates game setup, roster presence, title cards, 0 unreviewed zoom clips, valid timing order, and 20+ GB disk space. Displays estimated total render time (e.g. `~1.8 hours (107 min)`).
 - **2. 🔍 Dry Run Verification** - **What the run file is:** `run_everything_<date>.bat` is only a one-line launcher for `tools\pipeline\run_everything.py` (title cards → full game → 4K clips/replays/reels → output check). The Python runner does the work, skips finished pieces, and writes `run_everything_<date>.log`, which ends with `ALL OK` when every check passes. Press **Start** again after a Cancel or restart and it resumes where it stopped.
-- **3. Typed "START" Confirmation** - Type `START` to unlock the launch button as soon as pre-flight checks pass. Pre-generating batch scripts is not required — the server automatically creates any missing runner scripts on the fly upon launch.
+- **3. Direct Launch on Pre-Flight Pass** - Click **🚀 Start 4K Production** as soon as pre-flight checks pass. Pre-generating batch scripts or typing confirmations is not required — the server automatically creates any missing runner scripts on the fly upon launch.
 - **4. Detached Visible Console Runner** - Runs in an independent console window that survives browser closing. Writes to `run_everything_<date>.log` and saves PID.
 
 ### Production Protection & Controls:

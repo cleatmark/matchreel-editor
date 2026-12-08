@@ -1885,6 +1885,35 @@ class TestZoomEditorPhase1(unittest.TestCase):
         finally:
             cleanup()
 
+    def test_production_rebuild_reels_endpoint(self):
+        # Section 1O: POST /api/game/<game_id>/production/rebuild-reels
+        game_id, temp_dir, cleanup = make_temp_game_fixture()
+        try:
+            # 1. Rebuild reels calls make_reels.py with --stage all (or reels) and --clean
+            res = self.client.post(f"/api/game/{game_id}/production/rebuild-reels", json={"player": "11", "reels_only": True})
+            self.assertEqual(res.status_code, 200)
+            data = res.get_json()
+            self.assertEqual(data.get("status"), "started")
+            self.assertIn("task_id", data)
+            self.assertIn("--stage reels", data.get("command", ""))
+            self.assertIn("--clean", data.get("command", ""))
+
+            # 2. Production lock
+            pid_file = os.path.join(temp_dir, f"run_everything_{game_id}.pid")
+            dummy_proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+            with open(pid_file, "w", encoding="utf-8") as f:
+                f.write(str(dummy_proc.pid))
+
+            try:
+                lock_res = self.client.post(f"/api/game/{game_id}/production/rebuild-reels", json={"player": "11"})
+                self.assertEqual(lock_res.status_code, 409)
+                self.assertEqual(lock_res.get_json().get("error"), "production_running")
+            finally:
+                if dummy_proc.poll() is None:
+                    dummy_proc.kill()
+        finally:
+            cleanup()
+
     def test_zoom_stale_status_detection(self):
         # Section 1O: Replay status returns 'rendered (stale)' when window or crop modified
         game_id, temp_dir, cleanup = make_temp_game_fixture()
@@ -3090,7 +3119,7 @@ class TestLogAutoCloseStartLockAndReelStreaming(unittest.TestCase):
     def test_start_lock_ignored_by_preflight(self):
         a = self._read("tools", "editor", "static", "app.js")
         self.assertIn("syncProductionConfirmLock", a)
-        self.assertEqual(a.count("!inpConfirm.readOnly &&"), 2)
+        self.assertIn("state.productionPreflightPassed", a)
 
     def test_reels_run_streams_and_shared_helper(self):
         m = self._read("tools", "pipeline", "make_reels.py")
@@ -3446,7 +3475,7 @@ class TestEditorFeedbackFixes(unittest.TestCase):
 
         # 4. Dynamic button switching logic and modal shortcuts
         self.assertIn("View preview", zoom_js)
-        self.assertIn("Render exact", zoom_js)
+        self.assertIn("Render", zoom_js)
         self.assertIn("Render All", zoom_js)
         self.assertIn("togglePreviewPlayer()", zoom_js)
         self.assertIn("closePreviewPlayer()", zoom_js)
@@ -3613,7 +3642,7 @@ class TestEditorFeedbackFixes(unittest.TestCase):
         self.assertIn("rosterEditorData = JSON.parse(JSON.stringify(rosterOriginalData));", app_js)
 
         # 6. onProductionConfirmInput START confirmation (case-insensitive)
-        self.assertIn("inpConfirm.value.trim().toUpperCase() === 'START'", app_js)
+        self.assertIn("state.productionPreflightPassed = Boolean(data.all_passed);", app_js)
 
         # 7. guide.html and USER_GUIDE.html have Halftime & Final and match byte-for-byte
         self.assertIn("Halftime & Final scores", guide_html)
@@ -3803,7 +3832,7 @@ class TestReviewEditorWorkflowEnhancements(unittest.TestCase):
         self.assertIn("/api/sheet/pull/", app_js)
 
         # P7: Quick unlock for Final 4K Production
-        self.assertIn('id="btnQuickUnlockProduction"', index_html)
+        self.assertIn('id="btnStartProduction"', index_html)
         self.assertIn("quickUnlockProduction", app_js)
 
 
@@ -3899,6 +3928,107 @@ class Test1CNOpenFindingsFixes(unittest.TestCase):
         idx_html = open(os.path.join(TOOLS_DIR, "editor", "static", "index.html"), encoding="utf-8").read()
         self.assertIn("output\\_organize_manifest.json", idx_html)
 
+
+
+
+
+class Test1CPEditorAndPipelineEnhancements(unittest.TestCase):
+    """Regression guards for Section 1CP findings (v2.66.0):
+    - End-before-Event auto-adjustment across table/inspector/timeline drag/playhead/nudge
+    - Start / Event / End timing buttons nudge in 0.5s increments
+    - Auto-pause on opening Zoom Replay Editor
+    - Zoom Replay Editor refreshes badges without reloading review table or wiping unsaved edits
+    - Zoom Replay Editor dedicated View Rendered button and auto-commit of staged crops
+    - Single clip zoom render passes --force
+    - Dumplayout prioritizes recorder phone over monitor phone
+    - Fullgame auto-falls back to --no-halftime for continuous / single-half games
+    """
+
+    def test_end_before_event_auto_adjustment_and_half_sec_nudging(self):
+        static_dir = os.path.join(TOOLS_DIR, "editor", "static")
+        app_js = open(os.path.join(static_dir, "app.js"), encoding="utf-8").read()
+        idx_html = open(os.path.join(static_dir, "index.html"), encoding="utf-8").read()
+
+        # 1. 0.5s nudging in index.html for Start, Event, End
+        self.assertIn("nudgeTime('action_start', -0.5)", idx_html)
+        self.assertIn("nudgeTime('action_start', 0.5)", idx_html)
+        self.assertIn("nudgeTime('event', -0.5)", idx_html)
+        self.assertIn("nudgeTime('event', 0.5)", idx_html)
+        self.assertIn("nudgeTime('action_end', -0.5)", idx_html)
+        self.assertIn("nudgeTime('action_end', 0.5)", idx_html)
+
+        # 2. End-before-Event auto-adjustment in app.js
+        self.assertIn("row.event = row.action_end;", app_js)
+        self.assertIn("state.rows[rowIndex].event = state.rows[rowIndex].action_end;", app_js)
+
+    def test_zoom_open_autopause_and_badge_refresh(self):
+        static_dir = os.path.join(TOOLS_DIR, "editor", "static")
+        app_js = open(os.path.join(static_dir, "app.js"), encoding="utf-8").read()
+        zoom_js = open(os.path.join(static_dir, "zoom.js"), encoding="utf-8").read()
+
+        # 1. Main player auto-pauses when opening Zoom Editor
+        self.assertIn("el.mainVideo.pause()", app_js)
+        self.assertIn("onZoomChipClick", app_js)
+
+        # 2. Review Editor exposes refreshZoomBadges
+        self.assertIn("async function refreshZoomBadges(", app_js)
+        self.assertIn("window.refreshZoomBadges = refreshZoomBadges;", app_js)
+
+        # 3. Zoom Editor calls refreshZoomBadges instead of wiping table with loadGame/reload
+        self.assertIn("window.opener.refreshZoomBadges(state.gameId)", zoom_js)
+
+    def test_zoom_view_rendered_and_staged_crop_commit(self):
+        static_dir = os.path.join(TOOLS_DIR, "editor", "static")
+        zoom_html = open(os.path.join(static_dir, "zoom.html"), encoding="utf-8").read()
+        zoom_js = open(os.path.join(static_dir, "zoom.js"), encoding="utf-8").read()
+        srv_py = open(os.path.join(TOOLS_DIR, "editor", "server.py"), encoding="utf-8").read()
+        z_edit_py = open(os.path.join(TOOLS_DIR, "pipeline", "zoom_edit.py"), encoding="utf-8").read()
+
+        # 1. Dedicated View Rendered button in zoom.html and zoom.js
+        self.assertIn('id="btnViewRendered"', zoom_html)
+        self.assertIn('el.btnViewRendered', zoom_js)
+
+        # 2. Staged crop auto-commit in zoom.js
+        self.assertIn("function commitUserStagedCrop()", zoom_js)
+
+        # 3. Force render flag in server.py and zoom_edit.py
+        self.assertIn('"--force"', srv_py)
+        self.assertIn("finalize(g, st, tok, a.height, force=force)", z_edit_py)
+
+    def test_dumplayout_recorder_priority(self):
+        from tools.pipeline import dumplayout
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            mon_dir = os.path.join(td, "monitor", "com.blink.blinkfocos", "files")
+            rec_dir = os.path.join(td, "recorder", "com.blink.blinkfocos", "files")
+            os.makedirs(mon_dir, exist_ok=True)
+            os.makedirs(rec_dir, exist_ok=True)
+            chosen = dumplayout.find_appdir(td)
+            self.assertEqual(chosen, rec_dir, "find_appdir must prioritize recorder phone over monitor phone")
+
+        # Test 2: recorder/dump vs monitor/dump (new dump layout)
+        with tempfile.TemporaryDirectory() as td2:
+            mon_dump = os.path.join(td2, "monitor", "dump", "com.blink.blinkfocos", "files")
+            rec_dump = os.path.join(td2, "recorder", "dump", "com.blink.blinkfocos", "files")
+            os.makedirs(mon_dump, exist_ok=True)
+            os.makedirs(rec_dump, exist_ok=True)
+            chosen2 = dumplayout.find_appdir(td2)
+            self.assertEqual(chosen2, rec_dump, "find_appdir must prioritize recorder/dump over monitor/dump")
+
+            # Also verify find_video_dir prioritizes recorder/dump over monitor/dump
+            rec_vids = os.path.join(td2, "recorder", "dump", "Videos")
+            mon_vids = os.path.join(td2, "monitor", "dump", "Videos")
+            os.makedirs(rec_vids, exist_ok=True)
+            os.makedirs(mon_vids, exist_ok=True)
+            sample_vid = "2026-04-12-06-45-07_1775976307365.mp4"
+            open(os.path.join(rec_vids, sample_vid), "w").close()
+            open(os.path.join(mon_vids, sample_vid), "w").close()
+            chosen_vdir = dumplayout.find_video_dir(td2)
+            self.assertEqual(chosen_vdir, rec_vids, "find_video_dir must prioritize recorder/dump over monitor/dump")
+
+    def test_fullgame_continuous_match_auto_fallback(self):
+        fg_py = open(os.path.join(TOOLS_DIR, "pipeline", "fullgame_bat.py"), encoding="utf-8").read()
+        self.assertIn("Automatically proceeding with --no-halftime", fg_py)
 
 
 if __name__ == "__main__":

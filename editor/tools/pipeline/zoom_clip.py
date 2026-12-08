@@ -58,6 +58,7 @@ def main():
     ap.add_argument("--volume", type=float, default=0.5)
     ap.add_argument("--work", required=True); ap.add_argument("--out")
     ap.add_argument("--height", type=int, default=2160)
+    ap.add_argument("--no-stab", action="store_true", help="bypass homography stabilization: animate crop directly across camera frames")
     ap.add_argument("--preset", default="veryfast"); ap.add_argument("--crf", default="20")
     ap.add_argument("--step", choices=["h", "render", "mux"], required=True)
     ap.add_argument("--part", default="1/1")
@@ -67,6 +68,13 @@ def main():
     hj = os.path.join(a.work, "H.json")
 
     if a.step == "h":
+        if a.no_stab:
+            fps_src = 30.0
+            n_frames = max(1, int(round(a.dur * fps_src)))
+            eye = np.eye(3).tolist()
+            json.dump([eye] * n_frames, open(hj, "w", encoding="utf-8"))
+            print(n_frames, "identity homographies (no-stab)")
+            return
         orb = cv2.ORB_create(4000); bf = cv2.BFMatcher(cv2.NORM_HAMMING, crossCheck=True)
         mask = np.zeros((ph, pw), np.uint8); mask[int(ph*.12):int(ph*.93), :] = 255   # no overlays
         ref = next(frames(a.src, a.ref, 0.05, pw, ph)); g0 = cv2.cvtColor(ref, cv2.COLOR_BGR2GRAY)
@@ -128,6 +136,10 @@ def main():
                                 "-c:v", "libx264", "-preset", a.preset, "-crf", a.crf, "-y", dst], stdin=subprocess.PIPE)
         t0 = a.start + i0 / fps_src
         def clampv(i, x, y, w):
+            if a.no_stab:
+                wm = min(W, H * 16 / 9)
+                if w > wm: x += (w - wm) / 2; y += (w - wm) * 9 / 32; w = wm
+                return min(max(x, 0.0), W - w), min(max(y, 0.0), H - w * 9 / 16), w
             q = cv2.perspectiveTransform(np.float32([[[0, 0], [W, 0], [W, H], [0, H]]]), Hs[i])[0]
             lx, rx = max(q[0][0], q[3][0]), min(q[1][0], q[2][0]); ty, by = max(q[0][1], q[1][1]), min(q[2][1], q[3][1])
             wm = min(rx - lx, (by - ty) * 16 / 9)
@@ -143,7 +155,9 @@ def main():
             if i >= i1: break
             x, y, w = V[i]
             kk = ow / w
-            M = np.array([[kk, 0, -x * kk], [0, kk, -y * kk], [0, 0, 1.]]) @ Hs[i]
+            M = np.array([[kk, 0, -x * kk], [0, kk, -y * kk], [0, 0, 1.]])
+            if not a.no_stab:
+                M = M @ Hs[i]
             enc.stdin.write(cv2.warpPerspective(f, M, (ow, oh), flags=cv2.INTER_CUBIC,
                                                 borderMode=cv2.BORDER_REPLICATE).tobytes())
         enc.stdin.close(); enc.wait(); print("part", k, "rendered", i1 - i0, "frames")

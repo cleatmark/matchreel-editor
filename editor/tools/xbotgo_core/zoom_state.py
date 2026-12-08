@@ -297,15 +297,24 @@ def get_zoom_replay_details_data(out_dir: str, game_id: str, token_or_clip: str)
     stale_reasons = []
     if final_exists and r:
         try:
-            expected_master = sig(r, 720)
+            h_used = 2160 if (final_found and "2160" in final_found) else 720
+            expected_master = sig(r, h_used)
             cs = r.get("cut_start", 0.0) or 0.0
             ce = r.get("cut_end", 0.0) or 0.0
             hold = r.get("hold_end")
             expected_final = f"{expected_master}|{cs}|{ce}" + (f"|hold{hold}" if hold else "")
             expected_final_flt = f"{expected_master}|{float(cs):.1f}|{float(ce):.1f}" + (f"|hold{float(hold):.1f}" if hold else "")
-            if r.get("master_key") and r.get("master_key") != expected_master:
+            alt_h = 720 if h_used == 2160 else 2160
+            alt_expected_master = sig(r, alt_h)
+            alt_expected_final = f"{alt_expected_master}|{cs}|{ce}" + (f"|hold{hold}" if hold else "")
+            alt_expected_final_flt = f"{alt_expected_master}|{float(cs):.1f}|{float(ce):.1f}" + (f"|hold{float(hold):.1f}" if hold else "")
+
+            master_matches = (r.get("master_key") in (expected_master, alt_expected_master))
+            final_matches = (r.get("final_key") in (expected_final, expected_final_flt, alt_expected_final, alt_expected_final_flt))
+
+            if r.get("master_key") and not master_matches:
                 is_stale = True
-            if r.get("final_key") and (r.get("final_key") not in (expected_final, expected_final_flt)):
+            if r.get("final_key") and not final_matches:
                 is_stale = True
         except Exception:
             pass
@@ -781,6 +790,26 @@ def apply_zoom_spec_to_state(
         if "is_auto_placed" in spec:
             r["is_auto_placed"] = bool(spec["is_auto_placed"])
         g.save_state(st)
+
+    try:
+        if os.path.exists(g.csv):
+            headers, rows = csv_io.read_reviewed_csv(g.csv)
+            target_clip = r.get("n")
+            if target_clip is not None:
+                computed_clips = csv_io.compute_clip_numbers(rows)
+                target_clip_str = str(target_clip)
+                row_updated = False
+                for i, c in enumerate(computed_clips):
+                    if c == target_clip_str:
+                        inst = (rows[i].get("instructions") or "").strip()
+                        if not re.search(r"\bzoom\b", inst, re.I):
+                            rows[i]["instructions"] = f"{inst} zoom".strip()
+                            row_updated = True
+                        break
+                if row_updated:
+                    csv_io.write_reviewed_csv(g.csv, headers, rows)
+    except Exception:
+        pass
 
     return tok, r, is_changed
 

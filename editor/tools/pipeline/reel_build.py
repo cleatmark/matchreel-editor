@@ -17,7 +17,7 @@ Pieces are cached in <out>.work/ so an interrupted run resumes.
 """
 import os as _o, sys as _s; _s.path.insert(0, _o.path.dirname(_o.path.dirname(_o.path.abspath(__file__))))
 from xbotgo_core import xb_env  # helper programs in utils\ on PATH
-import argparse, json, os, random, subprocess, sys
+import argparse, glob, json, os, random, shutil, subprocess, sys
 
 # personal / special-occasion tracks - never picked at random
 EXCLUDE = ["remember_the_name"]
@@ -64,11 +64,19 @@ def junction(a,b,ta,T,style,dst,preset,crf):
     return ok(dst,T)
 
 def ts_concat(parts,dst,work):
+    # Clean up any leftover c*.ts files from previous runs with more pieces
+    for old_t in glob.glob(os.path.join(work, "c*.ts")):
+        base = os.path.basename(old_t)
+        if base.startswith("c") and base.endswith(".ts"):
+            num_s = base[1:-3]
+            if num_s.isdigit() and int(num_s) >= len(parts):
+                try: os.remove(old_t)
+                except OSError: pass
     tss=[]
     for i,p in enumerate(parts):
         t=os.path.join(work,f"c{i:04d}.ts")
-        # reuse a cached .ts only if it is complete (an interrupted write leaves a short one)
-        if not (os.path.exists(t) and os.path.getsize(t)>0 and abs(dur(t)-dur(p))<0.2):
+        # reuse a cached .ts only if it is complete, matches duration, and is newer than source part p
+        if not (os.path.exists(t) and os.path.getsize(t)>0 and abs(dur(t)-dur(p))<0.2 and os.path.getmtime(t)>=os.path.getmtime(p)):
             sh(["ffmpeg","-v","error","-i",p,"-c","copy","-bsf:v","h264_mp4toannexb",
                 "-f","mpegts","-y",t])
         tss.append(t)
@@ -146,6 +154,7 @@ def main():
     ap.add_argument("--extras",default=None,help="extras.json: goal-sound overlays (sfx) and music pauses around announcer segments / sfx")
     ap.add_argument("--extras-root",default=".")
     ap.add_argument("--preset",default="veryfast"); ap.add_argument("--crf",default="20")
+    ap.add_argument("--clean",action="store_true",help="wipe temporary work directory before building")
     a=ap.parse_args()
 
     if os.path.isdir(a.clips):
@@ -156,9 +165,22 @@ def main():
     n=len(cl); T=a.duration
     if n==0: sys.exit("no clips")
     ds=[dur(c) for c in cl]
-    work=xb_env.tmp_for(a.out)+".work"; os.makedirs(work,exist_ok=True)
+    work=xb_env.tmp_for(a.out)+".work"
+    if a.clean and os.path.exists(work):
+        shutil.rmtree(work, ignore_errors=True)
+    os.makedirs(work,exist_ok=True)
     rnd=random.Random(a.seed)
     styles=[rnd.choice(STYLES) for _ in range(max(0,n-1))]
+
+    manifest_path = os.path.join(work, "manifest.json")
+    manifest = {}
+    if os.path.exists(manifest_path):
+        try:
+            with open(manifest_path, "r", encoding="utf-8") as mf:
+                manifest = json.load(mf)
+        except Exception:
+            manifest = {}
+    pieces = manifest.get("pieces", {})
 
     parts=[]; done=0
     for i,c in enumerate(cl):
@@ -166,14 +188,94 @@ def main():
         end   = ds[i] if i==n-1 else ds[i]-T
         length= end-start
         p=os.path.join(work,f"seg{i:03d}.mp4")
-        if not seg(c,start,length,p,a.preset,a.crf): sys.exit(f"segment {i} failed")
+
+        seg_key = f"seg{i:03d}"
+        seg_info = {
+            "src": os.path.abspath(c),
+            "mtime": round(os.path.getmtime(c), 3),
+            "start": round(start, 3),
+            "length": round(length, 3),
+            "preset": a.preset,
+            "crf": str(a.crf)
+        }
+        cached_info = pieces.get(seg_key)
+        need_seg = (
+            cached_info != seg_info
+            or not ok(p, length)
+            or not os.path.exists(p)
+            or os.path.getmtime(p) < os.path.getmtime(c)
+        )
+        if need_seg:
+            if os.path.exists(p):
+                try: os.remove(p)
+                except OSError: pass
+            sh(["ffmpeg","-v","error","-ss",f"{start:.3f}","-i",c,"-t",f"{length:.3f}",
+                "-vf",NORM_V,"-af",NORM_A,*enc(a.preset,a.crf),"-movflags","+faststart","-y",p])
+            if not ok(p, length): sys.exit(f"segment {i} failed")
+        pieces[seg_key] = seg_info
         parts.append(p); done+=1
+
         if i<n-1:
             j=os.path.join(work,f"junc{i:03d}.mp4")
-            if not junction(cl[i],cl[i+1],ds[i]-T,T,styles[i],j,a.preset,a.crf):
-                sys.exit(f"junction {i} failed")
+            junc_key = f"junc{i:03d}"
+            junc_info = {
+                "a": os.path.abspath(cl[i]),
+                "mtime_a": round(os.path.getmtime(cl[i]), 3),
+                "b": os.path.abspath(cl[i+1]),
+                "mtime_b": round(os.path.getmtime(cl[i+1]), 3),
+                "ta": round(ds[i]-T, 3),
+                "T": round(T, 3),
+                "style": styles[i],
+                "preset": a.preset,
+                "crf": str(a.crf)
+            }
+            cached_junc = pieces.get(junc_key)
+            src_mtime_max = max(os.path.getmtime(cl[i]), os.path.getmtime(cl[i+1]))
+            need_junc = (
+                cached_junc != junc_info
+                or not ok(j, T)
+                or not os.path.exists(j)
+                or os.path.getmtime(j) < src_mtime_max
+            )
+            if need_junc:
+                if os.path.exists(j):
+                    try: os.remove(j)
+                    except OSError: pass
+                fc=(f"[0:v]{NORM_V}[v0];[1:v]{NORM_V}[v1];"
+                    f"[v0][v1]xfade=transition={styles[i]}:duration={T}:offset=0[v];"
+                    f"[0:a]{NORM_A}[a0];[1:a]{NORM_A}[a1];"
+                    f"[a0][a1]acrossfade=d={T}:c1=tri:c2=tri[a]")
+                sh(["ffmpeg","-v","error","-ss",f"{ds[i]-T:.3f}","-i",cl[i],"-t",f"{T:.3f}",
+                    "-i",cl[i+1],"-t",f"{T:.3f}","-filter_complex",fc,"-map","[v]","-map","[a]",
+                    *enc(a.preset,a.crf),"-movflags","+faststart","-y",j])
+                if not ok(j, T): sys.exit(f"junction {i} failed")
+            pieces[junc_key] = junc_info
             parts.append(j); done+=1
         print(f"  {done}/{2*n-1} pieces", flush=True)
+
+    # Clean up any leftover segments/junctions from previous runs with more clips
+    for old_seg in glob.glob(os.path.join(work, "seg*.mp4")):
+        idx_s = os.path.basename(old_seg).replace("seg", "").replace(".mp4", "")
+        if idx_s.isdigit() and int(idx_s) >= n:
+            try: os.remove(old_seg)
+            except OSError: pass
+            pieces.pop(f"seg{int(idx_s):03d}", None)
+    for old_junc in glob.glob(os.path.join(work, "junc*.mp4")):
+        idx_s = os.path.basename(old_junc).replace("junc", "").replace(".mp4", "")
+        if idx_s.isdigit() and int(idx_s) >= n - 1:
+            try: os.remove(old_junc)
+            except OSError: pass
+            pieces.pop(f"junc{int(idx_s):03d}", None)
+
+    manifest["pieces"] = pieces
+    manifest["cl"] = [os.path.abspath(c) for c in cl]
+    manifest["seed"] = a.seed
+    manifest["duration"] = a.duration
+    try:
+        with open(manifest_path, "w", encoding="utf-8") as mf:
+            json.dump(manifest, mf, indent=2)
+    except Exception:
+        pass
 
     raw=os.path.join(work,"joined.mp4")
     want=sum(ds)-(n-1)*T

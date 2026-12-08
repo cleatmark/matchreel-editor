@@ -126,8 +126,8 @@ def main():
             if gap >= a.min_pause and (ht is None or gap > ht[2]):
                 ht = (vi, segs[i]["pos_end"], gap)
     if use_ht and ht is None:
-        if a.run:
-            raise SystemExit("no half-time pause >= %.0fs in clockmap.json - use --no-halftime" % a.min_pause)
+        print(f"  Notice: no half-time pause >= {a.min_pause:.0f}s in clockmap.json (single-half or continuous match). Automatically proceeding with --no-halftime.", flush=True)
+        print(f"  (Manual command: python editor/tools/pipeline/fullgame_bat.py --out \"{a.out}\" --no-halftime --run)", flush=True)
         use_ht = False
 
     if not a.run:

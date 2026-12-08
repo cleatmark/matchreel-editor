@@ -1774,12 +1774,12 @@ def render_zoom(game_id: str, token_or_clip: str):
             cleanup_files.append(spec_path)
             pipeline.append([
                 PY, os.path.join(PIPELINE_DIR, "zoom_edit.py"), "apply", tok,
-                "--out", out_dir, "--spec", spec_path, "--render", "--height", "720"
+                "--out", out_dir, "--spec", spec_path, "--render", "--height", "720", "--force"
             ])
         else:
             pipeline.append([
                 PY, os.path.join(PIPELINE_DIR, "zoom_edit.py"), "apply", tok,
-                "--out", out_dir, "--render", "--height", "720"
+                "--out", out_dir, "--render", "--height", "720", "--force"
             ])
         pipeline.append([
             PY, os.path.join(PIPELINE_DIR, "verify_zoom.py"),
@@ -1843,12 +1843,49 @@ def production_rebuild_stale(game_id: str):
 
     data = request.get_json(silent=True) or {}
     player = str(data.get("player") or _default_player()).strip()
+    stage = str(data.get("stage") or "all").strip()
+    if stage not in ("cards", "clips", "replays", "reels", "all"):
+        stage = "all"
 
-    cmd = [PY, os.path.join(PIPELINE_DIR, "make_reels.py"), "--out", out_dir, "--stage", "all", "--player", player]
+    cmd = [PY, os.path.join(PIPELINE_DIR, "make_reels.py"), "--out", out_dir, "--stage", stage, "--player", player, "--clean"]
     task_id = start_background_pipeline(
         commands=[cmd],
         cwd=ROOT,
         task_name=f"Rebuild Changed 4K Replays & Reels ({game_id})",
+        game_id=game_id,
+        task_type="production",
+    )
+    return jsonify({
+        "status": "started",
+        "task_id": task_id,
+        "command": " ".join(cmd),
+        "player": player,
+    })
+
+
+@app.route("/api/game/<game_id>/production/rebuild-reels", methods=["POST"])
+def production_rebuild_reels(game_id: str):
+    """Rebuild 4K highlight reels (and missing/stale replays) in background, skipping full game."""
+    out_dir = resolve_game_out(game_id)
+    if not out_dir:
+        abort(404, description=f"Game directory not found for {game_id}")
+
+    if is_production_running(game_id):
+        return jsonify({
+            "error": "production_running",
+            "message": "Final 4K production is actively running. Rebuild is locked until completion."
+        }), 409
+
+    data = request.get_json(silent=True) or {}
+    player = str(data.get("player") or _default_player()).strip()
+    reels_only = bool(data.get("reels_only", False))
+    stage = "reels" if reels_only else "all"
+
+    cmd = [PY, os.path.join(PIPELINE_DIR, "make_reels.py"), "--out", out_dir, "--stage", stage, "--player", player, "--clean"]
+    task_id = start_background_pipeline(
+        commands=[cmd],
+        cwd=ROOT,
+        task_name=f"Rebuild Highlight Reels ({game_id})",
         game_id=game_id,
         task_type="production",
     )

@@ -125,6 +125,7 @@
     el.btnPreviewReplay = document.getElementById('btnPreviewReplay');
     el.selRenderScope = document.getElementById('selRenderScope');
     el.btnRenderExact = document.getElementById('btnRenderExact');
+    el.btnViewRendered = document.getElementById('btnViewRendered');
     el.btnRemoveZoom = document.getElementById('btnRemoveZoom');
     el.btnRestoreZoom = document.getElementById('btnRestoreZoom');
     el.btnReopenLogDrawer = document.getElementById('btnReopenLogDrawer');
@@ -505,12 +506,12 @@
       } else {
         reasonText = 'Plan was modified after the last video render';
       }
-      el.clipStatusBadge.title = `Why stale: ${reasonText}. Click '⚡ Render exact' to re-render the 720p video.`;
+      el.clipStatusBadge.title = `Why stale: ${reasonText}. Click '⚡ Render' to re-render the 720p video.`;
     }
     else if (status === 'reviewed') {
       el.clipStatusBadge.classList.add('status-reviewed');
       el.clipStatusBadge.textContent = 'status: REVIEWED (not rendered yet)';
-      el.clipStatusBadge.title = customTip || 'Plan is saved and approved, but the replay video has not been rendered yet. Click ⚡ Render exact.';
+      el.clipStatusBadge.title = customTip || 'Plan is saved and approved, but the replay video has not been rendered yet. Click ⚡ Render.';
     }
     else if (status === 'edited') {
       el.clipStatusBadge.classList.add('status-edited');
@@ -1302,7 +1303,35 @@
   }
 
   // --- Backend Persistence & Render ---
+  function commitUserStagedCrop() {
+    if (!state.userStagedCrop) return;
+    const staged = state.userStagedCrop;
+    state.userStagedCrop = null;
+    if (staged.replaySec <= 0.3 || (!state.baseCrop && state.pans.length === 0)) {
+      state.baseCrop = [staged.x, staged.y];
+    } else {
+      const existingKf = state.pans.find(p => Math.abs(p.tArrival - staged.replaySec) <= 0.2);
+      if (existingKf) {
+        existingKf.x = staged.x;
+        existingKf.y = staged.y;
+      } else {
+        const at = Math.max(0, staged.replaySec - 1.2);
+        state.pans.push({
+          mode: 'glide',
+          x: staged.x,
+          y: staged.y,
+          at: at,
+          len: 1.2,
+          tArrival: staged.replaySec
+        });
+        state.pans.sort((a, b) => a.tArrival - b.tArrival);
+      }
+    }
+    state.hasUnsavedChanges = true;
+  }
+
   function buildSpecPayload() {
+    commitUserStagedCrop();
     const payload = {
       token: state.canonicalToken,
       clip: state.clipNum,
@@ -1330,6 +1359,7 @@
   }
 
   async function savePlan() {
+    commitUserStagedCrop();
     if (state.isUnplaced || !state.baseCrop) {
       showToast('Clip is unplaced. Click on the video stage to place the crop box before saving.', 'error');
       return;
@@ -1381,8 +1411,14 @@
       }
       updateNavButtons();
       updateRenderButtonText();
-      if (window.opener && window.opener.loadGame) {
-        window.opener.loadGame(state.gameId);
+      if (window.opener && !window.opener.closed) {
+        try {
+          if (typeof window.opener.refreshZoomBadges === 'function') {
+            window.opener.refreshZoomBadges(state.gameId);
+          } else if (typeof window.opener.loadGame === 'function' && !window.opener.state?.isDirty) {
+            window.opener.loadGame(state.gameId);
+          }
+        } catch (_) {}
       }
     } catch (e) {
       showToast('Network error saving plan.', 'error');
@@ -1509,14 +1545,12 @@
     }
     if (window.opener && !window.opener.closed) {
       try {
-        if (typeof window.opener.loadGame === 'function') {
+        if (typeof window.opener.refreshZoomBadges === 'function') {
+          window.opener.refreshZoomBadges(state.gameId);
+        } else if (typeof window.opener.loadGame === 'function' && !window.opener.state?.isDirty) {
           window.opener.loadGame(state.gameId);
-        } else {
-          window.opener.location.reload();
         }
-      } catch (e) {
-        try { window.opener.location.reload(); } catch (_) {}
-      }
+      } catch (_) {}
       try {
         window.opener.focus();
       } catch (_) {}
@@ -1545,7 +1579,9 @@
         await loadData();
         if (window.opener && !window.opener.closed) {
           try {
-            if (typeof window.opener.loadGame === 'function') {
+            if (typeof window.opener.refreshZoomBadges === 'function') {
+              window.opener.refreshZoomBadges(state.gameId);
+            } else if (typeof window.opener.loadGame === 'function' && !window.opener.state?.isDirty) {
               window.opener.loadGame(state.gameId);
             }
           } catch (_) {}
@@ -1605,35 +1641,34 @@
   }
 
   function isReadyPreview() {
-    const scope = el.selRenderScope ? el.selRenderScope.value : 'current';
-    return (scope === 'current') && Boolean(state.finalExists && state.finalUrl) && (state.status === 'rendered') && !state.hasUnsavedChanges && !state.isRemoved;
+    return Boolean(state.finalExists && state.finalUrl);
   }
 
   function updateRenderButtonText() {
+    if (el.btnViewRendered) {
+      const hasFinal = Boolean(state.finalExists && state.finalUrl);
+      el.btnViewRendered.disabled = !hasFinal;
+      el.btnViewRendered.title = hasFinal
+        ? 'Watch rendered 720p replay in modal player (View preview)'
+        : 'No rendered preview MP4 found. Click "Render" first.';
+    }
     if (!el.btnRenderExact) return;
     const scope = el.selRenderScope ? el.selRenderScope.value : 'current';
     if (scope === 'all') {
       const unrevCount = (state.allClips || []).filter(c => !c.reviewed).length;
       el.btnRenderExact.textContent = unrevCount > 0 ? `⚡ Render All (${unrevCount} unreviewed)` : '⚡ Render All';
       el.btnRenderExact.title = 'Run background 720p render on all clips and verify';
-      el.btnRenderExact.classList.remove('btn-view-preview');
-      el.btnRenderExact.classList.add('btn-accent');
-    } else if (isReadyPreview()) {
-      el.btnRenderExact.textContent = '▶ View preview';
-      el.btnRenderExact.title = 'Watch rendered 720p replay in HTML5 loop player';
-      el.btnRenderExact.classList.remove('btn-accent');
-      el.btnRenderExact.classList.add('btn-view-preview');
     } else {
-      el.btnRenderExact.textContent = '⚡ Render exact';
-      el.btnRenderExact.title = 'Run background 720p render and automated verify_zoom.py';
-      el.btnRenderExact.classList.remove('btn-view-preview');
-      el.btnRenderExact.classList.add('btn-accent');
+      el.btnRenderExact.textContent = '⚡ Render';
+      el.btnRenderExact.title = 'Run background 720p render on this clip and automated verify_zoom.py';
     }
+    el.btnRenderExact.classList.remove('btn-view-preview');
+    el.btnRenderExact.classList.add('btn-accent');
   }
 
   function openPreviewPlayer() {
     if (!state.finalUrl) {
-      showToast('No rendered preview MP4 found. Click "Render exact" first.', 'warning');
+      showToast('No rendered preview MP4 found. Click "Render" first.', 'warning');
       return;
     }
     if (el.finalVideoModalTitle) {
@@ -1791,7 +1826,7 @@
             if (scope === 'current' && isReadyPreview()) {
               openPreviewPlayer();
             } else {
-              showToast('Preview rendered successfully. Click "▶ View preview" to watch.', 'success', 3000);
+              showToast('Preview rendered successfully. Click "▶ View Rendered" to watch.', 'success', 3000);
             }
           }
         }, 1200);
@@ -2287,12 +2322,13 @@
     el.btnSavePlan.addEventListener('click', savePlan);
     el.btnPreviewReplay.addEventListener('click', playReplayPreview);
     el.btnRenderExact.addEventListener('click', () => {
-      if (isReadyPreview()) {
-        openPreviewPlayer();
-      } else {
-        renderExact();
-      }
+      renderExact();
     });
+    if (el.btnViewRendered) {
+      el.btnViewRendered.addEventListener('click', () => {
+        openPreviewPlayer();
+      });
+    }
     el.btnRemoveZoom.addEventListener('click', openRemoveZoomModal);
     if (el.btnRestoreZoom) el.btnRestoreZoom.addEventListener('click', restoreZoom);
     if (el.btnCancelRemoveZoomModal) el.btnCancelRemoveZoomModal.addEventListener('click', closeRemoveZoomModal);

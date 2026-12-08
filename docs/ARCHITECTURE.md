@@ -1,9 +1,9 @@
 # Architecture & Implementation Reference: XbotGo Review Editor
 
-**Document Version:** 2.29.0 (adds section 12: atomic writes, stale-save guard, diag, procs streaming, log auto-close, START lock, .sh twin; previous 2.28.3 (adds section 11 operations: tidied games, restart flag, test kit, leak fixes; previous 2.4.0: Section 1T Calendar & Wizard Separation, High-Contrast Calendar Modal, Reload Warning & In-Page Confirm, Escape Dismissal Stack, Row Selection Seek to Start, Non-Sliding Mark Read-Only Rule; 67 Unit Tests Passing)  
-**Date:** April 3, 2026  
+**Document Version:** 2.67.0 (adds section 18: scored recorder/monitor phone dump discovery, pause detection resilience, 0.5s nudging, auto-clamp, auto-pause on zoom open, zoom exact render inspection and plan persistence, direct 4K production launch, single-half match fallback; previous 2.61.0: section 17 media review modal, decoupled homography cache, quick chips; previous 2.52.0: section 16 player multi-select, compact filter bar, featured reel rules; 184 Unit Tests Passing)  
+**Date:** April 16, 2026  
 **Companion Documents:** [Handoff](HANDOFF_review_editor.md) | [Plan](PLAN_review_editor.md) | [Zoom Editor Spec](ZOOM_EDITOR_SPEC.md)  
-**Codebase Root:** `<project>\tools\editor\`
+**Codebase Root:** `<project>\editor\tools\editor\`
 
 ---
 
@@ -784,6 +784,38 @@ Tests run on a synthetic project that `make_test_root.py` generates with `fixtur
 7. **Production Modal Quick Unlock (`#btnQuickUnlockProduction`):**
    - Added a `⚡ Quick Unlock` shortcut in the Final 4K Production modal confirmation card.
    - Automatically populates "START" into the confirmation field and enables the run button, eliminating manual typing while maintaining safety barriers.
+
+## 18. Ergonomics, Robust Phone Dump Prioritization & Exact Zoom Preview (2026-04-16, handoff 1GG, version 2.67.0)
+
+1. **Scored Phone Dump Discovery Engine (`dumplayout.py` & `log_importer.py`):**
+   - Standardizes support for the new dual phone dump folder structure: `recorder/dump` (always present for match recording phone) and `monitor/dump` (sometimes present for secondary monitor phone).
+   - Scored resolution in `find_appdir(day)` and `find_video_dir(day)`:
+     - Prioritizes `recorder/dump` (+1000) and standard `dump` (+100).
+     - Explicitly penalizes `monitor` (-1000).
+     - Awards +200/+500 for directories containing `XbotLog/` with date-named `*-xbot_log.txt` logs.
+   - Ground truth: Only the recorder phone logs match pause/resume telemetry (`resumeRecord-currentPauseTime:(\d+),\s*pauseStartTimeMillis(\d+)`) and holds raw camera 4K video. Monitor phone logs contain zero `resumeRecord` entries.
+   - `parse_app_pauses` in `log_importer.py` recursively traverses date folders (`XbotLog/YYYY-MM-DD/YYYY-MM-DD-xbot_log.txt`) guaranteeing halftime breaks are discovered even if logs are grouped in subdirectories.
+
+2. **Single-Half Match Handling & `--no-halftime` Automatic Fallback (`fullgame_bat.py`, `make_reels.py`):**
+   - In `fullgame_bat.py`, matches with total recorded duration $\le 35$ minutes without a halftime pause $\ge 120$ s automatically switch to or suggest `--no-halftime`.
+   - Clear diagnostic console guidance: When a pause is missing, the script explicitly logs the exact override command (`--no-halftime`).
+   - `make_reels.py` cleanly skips generating or joining halftime cards (`500_halftime.mp4`) when `--halftime-score` is empty or omitted, and supports unscored intro title cards (`000_intro.mp4`, `000_intro_fullgame.mp4`) for partial or ongoing games.
+
+3. **Ergonomic Play Clip Bar & 0.5s Stepping (`app.js`, `style.css`, `index.html`):**
+   - Re-spaced Play Clip `#x` row controls: flex spacing and padding prevent `Frame >` from overlapping with `30s` and `Zoom`.
+   - Start, event, and end nudge buttons now increment and decrement in **0.5s** steps, matching the 0.5s sub-second timeline scale.
+   - Timeline boundary safety: Adjusting `action_end` before `event` automatically clamps `event` to `action_end`.
+
+4. **Main Video Auto-Pause on Zoom Launch (`app.js`):**
+   - Clicking the zoom icon or link in the review table automatically pauses the main video player before opening the Zoom Editor.
+
+5. **Direct 4K Production Launch (`index.html`, `app.js`):**
+   - Removed redundant multi-step unlocking gates and typing confirmations: once automated pre-flight checks pass, **"🚀 Start 4K Production"** is immediately accessible and clickable.
+   - Console auto-scroll stability: Viewing completed or failed runs preserves manual scroll-up without forcing the scrollbar back to the bottom.
+
+6. **Dedicated "View Rendered" Replay Inspection & Dirty State Invalidation (`zoom.html`, `zoom.js`, `zoom_edit.py`, `server.py`):**
+   - Added a dedicated **"View Rendered" / "View 720p Replay"** button (`#btnViewRendered`) directly next to "Render exact", allowing instant loop playback of rendered 720p replays without navigating away.
+   - Fixed render state invalidation: "Render exact" clears stale flags, saving plan persists keyframe changes, and returning to the review editor preserves modified replays.
 
 
 

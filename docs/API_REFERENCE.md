@@ -1,6 +1,6 @@
 # XbotGo Review & Zoom Editor — API Reference
 
-**Document Version:** 2.29.0 (adds revision/base_revision/force/409 stale_save, match_name; see ARCHITECTURE section 12) - previous 2.28.3 (adds /api/defaults, /api/logos, zoom prepare/homographies, production status finish marker, tidied-game runs; earlier: 2.17.0 Staleness Filter & UI Ergonomics)  
+**Document Version:** 2.67.0 (adds Section 18 dump layout scoring, single-half fallback, 0.5s nudges, auto-pause on zoom open, final_url in zoom replay preview; previous 2.61.0: media review player /api/game/<game_id>/media, decoupled homography cache; previous 2.52.0: multi-select players; previous 2.29.0: revision/base_revision/force/409 stale_save)  
 **Base URL:** `http://127.0.0.1:5000`  
 **Protocol:** HTTP/1.1 (JSON, Server-Sent Events, HTTP 206 Video Streaming)  
 **Self-Describing Endpoint:** `GET /api/docs`
